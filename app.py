@@ -25,7 +25,7 @@ st.markdown("""<style>
 [data-testid=stMarkdownContainer] p{margin-bottom:0}
 [data-testid=stMarkdownContainer] .live-head,[data-testid=stMarkdownContainer] .shift-strip,[data-testid=stMarkdownContainer] .mini-kpis,[data-testid=stMarkdownContainer] .el-board{position:relative;display:flow-root;box-sizing:border-box}
 [data-testid=stMarkdownContainer] .shift-strip,[data-testid=stMarkdownContainer] .el-board{display:grid}
-[data-testid=stMarkdownContainer] .mini-kpis,[data-testid=stMarkdownContainer] .live-head{display:flex}
+[data-testid=stMarkdownContainer] .mini-kpis{display:flex}
 [data-testid=stMarkdownContainer] .live-head{margin-bottom:4px}
 [data-testid=stMarkdownContainer] .shift-strip{margin-bottom:3px}
 [data-testid=stMarkdownContainer] .el-board{padding-bottom:5px}
@@ -36,8 +36,8 @@ st.markdown("""<style>
 [data-testid=stMetricLabel] p{font-size:.72rem!important}
 [data-testid=stMetricValue] > div{white-space:normal!important;overflow:visible!important;text-overflow:clip!important}
 [data-testid=stHeading] h2,[data-testid=stHeading] h3{font-size:1rem!important;padding:0!important}
-.live-head{display:flex;flex-wrap:wrap;gap:6px;justify-content:space-between;align-items:center;background:#123052;color:#fff;border-radius:9px;padding:6px 12px;margin-bottom:2px}.shift-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.shift-strip div{border-radius:6px;padding:4px 8px;color:white;font-size:11px;text-align:center;overflow-wrap:anywhere}.shift-a{background:#2563eb}.shift-b{background:#0f766e}.shift-c{background:#7c3aed}
-.live-head strong{font-size:21px;letter-spacing:-.3px}.live-head span{font-size:11px;opacity:.8}
+.live-head{display:grid!important;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:8px;background:#fff;color:#123052;border:1px solid #cbd5e1;border-radius:9px;padding:5px 12px;margin-bottom:2px;min-height:54px;box-sizing:border-box}.shift-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.shift-strip div{border-radius:6px;padding:4px 8px;color:white;font-size:11px;text-align:center;overflow-wrap:anywhere}.shift-a{background:#2563eb}.shift-b{background:#0f766e}.shift-c{background:#7c3aed}
+.live-logo{grid-column:1;justify-self:start;display:flex;align-items:center;min-width:0}.live-logo img{display:block;width:auto;height:42px;max-width:min(100%,190px);object-fit:contain}.live-head strong{grid-column:2;justify-self:center;font-size:21px;letter-spacing:-.3px;color:#123052;white-space:nowrap}.live-head .header-spacer{grid-column:3}
 .mini-kpis{display:flex;gap:6px;flex-wrap:wrap}.mini-kpi{flex:1 1 82px;min-width:0;box-sizing:border-box;border:1px solid #b9cce0;border-left:4px solid #2563eb;background:#eff6ff;color:#16314f;border-radius:8px;padding:4px 8px}.mini-kpi:nth-child(4n+2){border-left-color:#0f766e;background:#ecfdf5}.mini-kpi:nth-child(4n+3){border-left-color:#7c3aed;background:#f5f3ff}.mini-kpi:nth-child(4n+4){border-left-color:#d97706;background:#fffbeb}
 .mini-kpi small{font-size:10px;display:block;opacity:.8}.mini-kpi b{font-size:clamp(12px,1.05vw,16px);overflow-wrap:anywhere}
 
@@ -57,7 +57,7 @@ st.markdown("""<style>
 .defect-row span{min-width:0;overflow-wrap:anywhere}.defect-row b{flex-shrink:0;color:#b91c1c}
 @media(max-width:1050px){.el-body{grid-template-columns:1fr}.defect-list{border-left:0;padding-left:0}}
 .el-title{font-size:13px;font-weight:650;margin:2px 0 4px;padding:3px 7px;border-radius:5px;background:#123052;color:white}
-@media(max-width:760px){.el-board{grid-template-columns:1fr}.shift-strip{grid-template-columns:1fr}}
+@media(max-width:760px){.el-board{grid-template-columns:1fr}.shift-strip{grid-template-columns:1fr}.live-head{min-height:44px;padding:4px 8px}.live-logo img{height:32px;max-width:125px}.live-head strong{font-size:16px}}
 
     
 
@@ -106,7 +106,11 @@ st.markdown("""<style>
 .power-total{font-weight:700}
 [data-testid=stMarkdownContainer] .hour-table .shift-total{font-weight:800;border-left:2px solid #8395ab;border-right:2px solid #8395ab;background:#dbe6f3}
 </style>""",unsafe_allow_html=True)
-# Data123 V4.25
+# Data123 V4.28
+try:
+    logo_b64=Path(__file__).with_name("rpsg_solvanta_logo.b64").read_text(encoding="ascii").strip()
+except OSError:
+    logo_b64=""
 defaults = {}
 try:
     defaults = json.loads(Path(__file__).with_name("connection.local.json").read_text(encoding="utf-8"))
@@ -440,7 +444,8 @@ def dashboard():
     except Exception as e:
         ud_error=type(e).__name__+" | "+str(e).replace(password,"[redacted]")
 
-    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.25</span></div>',unsafe_allow_html=True)
+    logo_markup=f'<img src="data:image/png;base64,{logo_b64}" alt="RPSG Solvanta logo">' if logo_b64 else ""
+    st.markdown(f'<div class="live-head"><div class="live-logo">{logo_markup}</div><strong>Live Dashboard</strong><span class="header-spacer"></span></div>',unsafe_allow_html=True)
     if ud_error:
         st.warning("Today UD could not be calculated: "+ud_error)
     ud_period_label=f"Today UD · 00:00 to {ud_end:%H:%M}"
