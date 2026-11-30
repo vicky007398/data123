@@ -332,9 +332,9 @@ def dashboard():
     except Exception as e:
         pre_error=str(e).replace(password,"[redacted]")
         data["Pre-EL"]=pd.DataFrame()
-    # Classify each current-day Pre-EL inspection as first test or rework.
-    # Rework means any inspection after the barcode's first TAKE_PHOTO attempt,
-    # regardless of whether the later result is OK or NG. No 2nd/3rd/multi split.
+    # Classify current-day Pre-EL inspections as first test or rework.
+    # Rework = any TAKE_PHOTO attempt after the barcode's first attempt in this
+    # production day, regardless of whether the repeat result is OK or NG.
     pre_test_counts={}
     pre_test_error=False
     try:
@@ -347,15 +347,15 @@ def dashboard():
                        "AND NULLIF(LTRIM(RTRIM(LOT_NUMBER)), '') IS NOT NULL")
             q_rw=("SELECT DISTINCT LOT_NUMBER, TRANSACTION_KEY, EDIT_TIME, "
                   "UPPER(LTRIM(RTRIM(CUR_LEVEL))) FROM "+tx+
-                  " WHERE "+valid_pre+" AND EDIT_TIME<? AND LOT_NUMBER IN "
-                  "(SELECT LOT_NUMBER FROM "+tx+" WHERE "+valid_pre+" AND EDIT_TIME>=? AND EDIT_TIME<?)")
+                  " WHERE "+valid_pre+" AND EDIT_TIME>=? AND EDIT_TIME<?")
             with closing(connection()) as c:
-                rw_rows=c.cursor().execute(q_rw,end,start,end).fetchall()
+                rw_rows=c.cursor().execute(q_rw,start,end).fetchall()
             rw=pd.DataFrame(rw_rows,columns=["LOT_NUMBER","TRANSACTION_KEY","_time","CUR_LEVEL"])
             rw["_time"]=pd.to_datetime(rw["_time"],errors="coerce")
             rw=rw.dropna(subset=["_time"]).drop_duplicates()
             if getattr(rw["_time"].dt,"tz",None) is not None:
                 rw["_time"]=rw["_time"].dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
+            rw=rw[(rw["_time"]>=start)&(rw["_time"]<end)]
             if rw["TRANSACTION_KEY"].duplicated().any():
                 raise ValueError("Conflicting Pre-EL transaction keys")
             rw=rw.sort_values(["LOT_NUMBER","_time","TRANSACTION_KEY"])
@@ -363,9 +363,12 @@ def dashboard():
             current=data["Pre-EL"][["TRANSACTION_KEY","shift"]].copy()
             matched=current.merge(rw[["TRANSACTION_KEY","attempt"]],on="TRANSACTION_KEY",how="left",validate="one_to_one")
             if matched["attempt"].isna().any():
-                raise ValueError("Pre-EL attempt history incomplete")
+                raise ValueError("Pre-EL attempt classification incomplete")
             for shift,g in matched.groupby("shift"):
-                pre_test_counts[shift]=[int(g["attempt"].eq(1).sum()),int(g["attempt"].gt(1).sum())]
+                pre_test_counts[shift]=[
+                    int(g["attempt"].eq(1).sum()),
+                    int(g["attempt"].gt(1).sum())
+                ]
         else:
             pre_test_error=True
     except Exception:
@@ -444,7 +447,7 @@ def dashboard():
             shift_defects.append([(escape(name.title()),f"{qty:,}" if isinstance(qty,int) else str(qty)) for name,qty in ranked]+([("","")] if stage=="Pre-EL" and not future else [("—","—")])*(5-len(ranked)))
             headers.append(f'<th colspan="2" class="shift-{shift.lower()}">{shift} SHIFT · {timing}</th>')
         rows=[]
-        for j,label in enumerate(["Total Modules","OK Modules","NG Modules","NG %"]):
+        for j,label in enumerate(["Total Tests","OK Tests","NG Tests","NG %"]):
             cls=["","el-ok","el-ng","el-ng"][j]
             rows.append("<tr>"+"".join(f'<td>{label}</td><td class="qty {cls}">{vals[j]}</td>' for vals in shift_values)+"</tr>")
         if stage=="Pre-EL":
