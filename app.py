@@ -106,7 +106,7 @@ st.markdown("""<style>
 .power-total{font-weight:700}
 [data-testid=stMarkdownContainer] .hour-table .shift-total{font-weight:800;border-left:2px solid #8395ab;border-right:2px solid #8395ab;background:#dbe6f3}
 </style>""",unsafe_allow_html=True)
-# Data123 V4.21
+# Data123 V4.22
 defaults = {}
 try:
     defaults = json.loads(Path(__file__).with_name("connection.local.json").read_text(encoding="utf-8"))
@@ -327,18 +327,30 @@ def dashboard():
             raise ValueError("Conflicting records for the same transaction key")
 
         # Pre-EL counting rule:
-        # - Same LOT_NUMBER + same status repeated consecutively = ONE event.
-        # - A status change for the same LOT_NUMBER = a NEW event.
-        #   Example: NG -> NG -> OK -> OK -> NG = 3 counted events
-        #   (NG, OK, NG).
-        # This keeps repeat tests from inflating Total while still counting
-        # a module again when it genuinely changes status.
-        pre=pre.sort_values(["LOT_NUMBER","_time","TRANSACTION_KEY"]).copy()
-        prev_status=pre.groupby("LOT_NUMBER")["PRE_EL_LEVEL"].shift(1)
-        pre=pre[
-            prev_status.isna() |
-            pre["PRE_EL_LEVEL"].ne(prev_status)
-        ].copy()
+        # Count every genuine TAKE_PHOTO transaction, even if the same
+        # LOT_NUMBER receives the same status repeatedly.
+        # Only duplicate rows sharing the same TRANSACTION_KEY are collapsed.
+        # Example: NG, NG, NG, NG, NG, OK = Total 6 / NG 5 / OK 1.
+        pre=pre.sort_values(["_time","TRANSACTION_KEY"]).copy()
+
+        # A transaction key must identify one module and one status.
+        # Repeated rows for that same transaction are counted only once.
+        key_check=pre.groupby("TRANSACTION_KEY").agg(
+            lot_count=("LOT_NUMBER","nunique"),
+            status_count=("PRE_EL_LEVEL","nunique")
+        )
+        if (
+            key_check["lot_count"].gt(1).any()
+            or key_check["status_count"].gt(1).any()
+        ):
+            raise ValueError(
+                "A Pre-EL TRANSACTION_KEY has conflicting module or status values"
+            )
+
+        pre=pre.drop_duplicates(
+            subset=["TRANSACTION_KEY"],
+            keep="first"
+        ).copy()
 
         pre["hour"]=((pre["_time"]-start).dt.total_seconds()//3600).astype(int)
         pre["shift"]=pre["hour"].map(lambda h:"ABC"[h//8])
@@ -377,7 +389,7 @@ def dashboard():
     except Exception:
         pre_defect_error=True
     fqc=data["FQC"]
-    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.21</span></div>',unsafe_allow_html=True)
+    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.22</span></div>',unsafe_allow_html=True)
     rej={}
     now=datetime.now()
     pre_panel, final_panel = st.columns(2, gap="small")
@@ -424,7 +436,7 @@ def dashboard():
             shift_defects.append([(escape(name.title()),f"{qty:,}" if isinstance(qty,int) else str(qty)) for name,qty in ranked]+([("","")] if stage=="Pre-EL" and not future else [("—","—")])*(5-len(ranked)))
             headers.append(f'<th colspan="2" class="shift-{shift.lower()}">{shift} SHIFT · {timing}</th>')
         rows=[]
-        for j,label in enumerate(["Total Events","OK Events","NG Events","NG %"]):
+        for j,label in enumerate(["Total Tests","OK Tests","NG Tests","NG %"]):
             cls=["","el-ok","el-ng","el-ng"][j]
             rows.append("<tr>"+"".join(f'<td>{label}</td><td class="qty {cls}">{vals[j]}</td>' for vals in shift_values)+"</tr>")
         if stage=="Final EL":
@@ -439,7 +451,7 @@ def dashboard():
         row_html=" ".join(" ".join(str(r).split()) for r in rows)
         panel_html=(
             '<div class="el-title">'
-            +escape(stage+(" | Status events" if stage=="Pre-EL" else ""))
+            +escape(stage+(" | Inspection attempts" if stage=="Pre-EL" else ""))
             +'</div>'
             +'<div class="shift-table-wrap">'
             +'<table class="shift-table">'
