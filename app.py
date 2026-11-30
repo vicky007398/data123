@@ -339,7 +339,7 @@ def dashboard():
     pre_test_error=False
     try:
         if "PRE_EL_LEVEL" in data["Pre-EL"].columns:
-            tx=ident(schema)+" .[WIP_TRANSACTION]"
+            tx=ident(schema)+".[WIP_TRANSACTION]"
             valid_pre=("STEP_NAME='Pre_EL' AND ACTIVITY='TAKE_PHOTO' "
                        "AND UPPER(LTRIM(RTRIM(CUR_LEVEL))) IN ('OK','NG') "
                        "AND (UNDO_FLAG IS NULL OR UNDO_FLAG=0) "
