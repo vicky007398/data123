@@ -612,15 +612,14 @@ def dashboard():
                         batch=keys[offset:offset+1800]
                         marks=",".join("?" for _ in batch)
                         q_detail=(
-                            "WITH selected AS ("
+                            "SELECT "+wt_select+","+mes_select+" "
+                            "FROM ("
                             "SELECT T.*, ROW_NUMBER() OVER ("
                             "PARTITION BY T."+ident("TRANSACTION_KEY")+
                             " ORDER BY T."+ident("EDIT_TIME")+" DESC) AS [__rn] "
                             "FROM "+ident(schema)+".[WIP_TRANSACTION] T "
                             "WHERE T."+ident("TRANSACTION_KEY")+" IN ("+marks+")"
-                            ") "
-                            "SELECT "+wt_select+","+mes_select+" "
-                            "FROM selected T "
+                            ") T "
                             "OUTER APPLY ("
                             "SELECT TOP (1) C.* FROM "+ident(schema)+"."+ident(table)+" C "
                             "WHERE C."+ident("LOT_NUMBER")+"=T."+ident("LOT_NUMBER")+" "
