@@ -106,7 +106,7 @@ st.markdown("""<style>
 .power-total{font-weight:700}
 [data-testid=stMarkdownContainer] .hour-table .shift-total{font-weight:800;border-left:2px solid #8395ab;border-right:2px solid #8395ab;background:#dbe6f3}
 </style>""",unsafe_allow_html=True)
-# Data123 V4.24
+# Data123 V4.25
 defaults = {}
 try:
     defaults = json.loads(Path(__file__).with_name("connection.local.json").read_text(encoding="utf-8"))
@@ -396,7 +396,61 @@ def dashboard():
     except Exception:
         pre_defect_error=True
     fqc=data["FQC"]
-    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.24</span></div>',unsafe_allow_html=True)
+
+    # Today UD: unique modules with FQC completed from calendar midnight to now.
+    # MW uses the sum of measured PMAX for the same unique module set.
+    ud_qty=0
+    ud_mw=0.0
+    ud_error=None
+    ud_start=datetime.combine(date.today(),time(0,0))
+    ud_end=datetime.now()
+    try:
+        if "FQC_TIME" not in lookup or "PMAX" not in lookup:
+            raise ValueError("FQC_TIME or PMAX column is not available in the MES table.")
+        q_ud=(
+            "SELECT "+ident(lookup["LOT_NUMBER"])+","
+            +ident(lookup["FQC_TIME"])+","+ident(lookup["PMAX"])
+            +" FROM "+ident(schema)+"."+ident(table)
+            +" WHERE "+ident(lookup["FQC_TIME"])+" >= ?"
+            +" AND "+ident(lookup["FQC_TIME"])+" <= ?"
+            +" AND "+ident(lookup["LOT_NUMBER"])+" IS NOT NULL"
+            +" AND NULLIF(LTRIM(RTRIM("+ident(lookup["LOT_NUMBER"])+")), '') IS NOT NULL"
+            +" ORDER BY "+ident(lookup["FQC_TIME"])+" DESC"
+        )
+        with closing(connection()) as c:
+            ud_rows=c.cursor().execute(q_ud,ud_start,ud_end).fetchall()
+        ud_df=pd.DataFrame(ud_rows,columns=["LOT_NUMBER","FQC_TIME","PMAX"])
+        if not ud_df.empty:
+            ud_df["FQC_TIME"]=pd.to_datetime(ud_df["FQC_TIME"],errors="coerce")
+            if getattr(ud_df["FQC_TIME"].dt,"tz",None) is not None:
+                ud_df["FQC_TIME"]=ud_df["FQC_TIME"].dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
+            ud_df=ud_df.dropna(subset=["FQC_TIME"])
+            ud_df=ud_df[
+                (ud_df["FQC_TIME"]>=ud_start)
+                &(ud_df["FQC_TIME"]<=ud_end)
+            ].copy()
+            ud_df["_module_key"]=ud_df["LOT_NUMBER"].astype("string").str.strip().str.upper()
+            ud_df=ud_df[ud_df["_module_key"].notna() & ud_df["_module_key"].ne("")]
+            ud_df=ud_df.sort_values("FQC_TIME",ascending=False).drop_duplicates(
+                subset=["_module_key"],keep="first"
+            )
+            ud_qty=int(ud_df["_module_key"].nunique())
+            ud_df["PMAX"]=pd.to_numeric(ud_df["PMAX"],errors="coerce")
+            ud_mw=float(ud_df["PMAX"].fillna(0).sum())/1_000_000
+    except Exception as e:
+        ud_error=type(e).__name__+" | "+str(e).replace(password,"[redacted]")
+
+    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.25</span></div>',unsafe_allow_html=True)
+    if ud_error:
+        st.warning("Today UD could not be calculated: "+ud_error)
+    else:
+        st.markdown(
+            f'<div class="el-title">Today UD · 00:00 to {ud_end:%H:%M}</div>',
+            unsafe_allow_html=True
+        )
+        ud_qty_col,ud_mw_col=st.columns(2,gap="small")
+        ud_qty_col.metric("Today UD Qty",f"{ud_qty:,}")
+        ud_mw_col.metric("Today UD MW",f"{ud_mw:.3f} MW")
     rej={}
     now=datetime.now()
     pre_panel, final_panel = st.columns(2, gap="small")
