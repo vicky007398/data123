@@ -106,7 +106,7 @@ st.markdown("""<style>
 .power-total{font-weight:700}
 [data-testid=stMarkdownContainer] .hour-table .shift-total{font-weight:800;border-left:2px solid #8395ab;border-right:2px solid #8395ab;background:#dbe6f3}
 </style>""",unsafe_allow_html=True)
-# Data123 V4.23
+# Data123 V4.24
 defaults = {}
 try:
     defaults = json.loads(Path(__file__).with_name("connection.local.json").read_text(encoding="utf-8"))
@@ -323,18 +323,10 @@ def dashboard():
             pre["_time"]=pre["_time"].dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
         pre=pre[(pre["_time"]>=start)&(pre["_time"]<end)]
         pre=pre.drop_duplicates()
-        if pre["TRANSACTION_KEY"].duplicated().any():
-            raise ValueError("Conflicting records for the same transaction key")
-
-        # Pre-EL counting rule:
-        # Count every genuine TAKE_PHOTO transaction, even if the same
-        # LOT_NUMBER receives the same status repeatedly.
-        # Only duplicate rows sharing the same TRANSACTION_KEY are collapsed.
-        # Example: NG, NG, NG, NG, NG, OK = Total 6 / NG 5 / OK 1.
         pre=pre.sort_values(["_time","TRANSACTION_KEY"]).copy()
 
-        # A transaction key must identify one module and one status.
-        # Repeated rows for that same transaction are counted only once.
+        # First collapse duplicate database rows for the same transaction ID.
+        # One transaction key must not point to different modules or statuses.
         key_check=pre.groupby("TRANSACTION_KEY").agg(
             lot_count=("LOT_NUMBER","nunique"),
             status_count=("PRE_EL_LEVEL","nunique")
@@ -346,11 +338,24 @@ def dashboard():
             raise ValueError(
                 "A Pre-EL TRANSACTION_KEY has conflicting module or status values"
             )
-
         pre=pre.drop_duplicates(
             subset=["TRANSACTION_KEY"],
             keep="first"
         ).copy()
+
+        # Merge L1_Pre_EL1 and L1_Pre_EL2 into one Pre-EL process.
+        # Count a module once for OK and once for NG, at most, regardless
+        # of repeat attempts or which of the two stations performed them.
+        # Keep the earliest event for each module/status pair so its shift
+        # attribution is stable and later repeats do not inflate the count.
+        pre["_module_key"]=(
+            pre["LOT_NUMBER"].astype("string").str.strip().str.upper()
+        )
+        pre=pre.sort_values(["_time","TRANSACTION_KEY"]).drop_duplicates(
+            subset=["_module_key","PRE_EL_LEVEL"],
+            keep="first"
+        ).copy()
+        pre=pre.drop(columns=["_module_key"])
 
         pre["hour"]=((pre["_time"]-start).dt.total_seconds()//3600).astype(int)
         pre["shift"]=pre["hour"].map(lambda h:"ABC"[h//8])
@@ -366,15 +371,14 @@ def dashboard():
     pre_defect_counts={}
     pre_defect_error=False
     try:
-        q_def=("SELECT EDIT_TIME, TRANSACTION_KEY, REASON_CODE_NAME FROM "
+        q_def=("SELECT EDIT_TIME, TRANSACTION_KEY, LOT_NUMBER, REASON_CODE_NAME FROM "
                +ident(schema)+".[WIP_DEFECT] WHERE STEP_NAME='Pre_EL' "
                "AND EDIT_TIME>=? AND EDIT_TIME<? "
-               "AND NULLIF(LTRIM(RTRIM(TRANSACTION_KEY)), '') IS NOT NULL "
                "AND NULLIF(LTRIM(RTRIM(REASON_CODE_NAME)), '') IS NOT NULL")
         with closing(connection()) as c:
             defect_records=c.cursor().execute(q_def,start,end).fetchall()
         seen=set()
-        for stamp,key,name in defect_records:
+        for stamp,key,lot,name in defect_records:
             ts=pd.to_datetime(stamp,errors="coerce")
             if pd.isna(ts): continue
             if ts.tzinfo is not None:
@@ -382,14 +386,17 @@ def dashboard():
             if not start<=ts<end: continue
             shift="ABC"[int((ts-start).total_seconds()//28800)]
             name=" ".join(str(name).split()).casefold()
-            item=(shift,str(key).strip(),name)
+            module=(" ".join(str(lot).split()).upper()
+                    if pd.notna(lot) and str(lot).strip()
+                    else "TX:"+str(key).strip())
+            item=(module,name)
             if item in seen: continue
             seen.add(item)
             pre_defect_counts.setdefault(shift,Counter())[name]+=1
     except Exception:
         pre_defect_error=True
     fqc=data["FQC"]
-    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.23</span></div>',unsafe_allow_html=True)
+    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.24</span></div>',unsafe_allow_html=True)
     rej={}
     now=datetime.now()
     pre_panel, final_panel = st.columns(2, gap="small")
@@ -436,7 +443,7 @@ def dashboard():
             shift_defects.append([(escape(name.title()),f"{qty:,}" if isinstance(qty,int) else str(qty)) for name,qty in ranked]+([("","")] if stage=="Pre-EL" and not future else [("—","—")])*(5-len(ranked)))
             headers.append(f'<th colspan="2" class="shift-{shift.lower()}">{shift} SHIFT · {timing}</th>')
         rows=[]
-        for j,label in enumerate(["Total Tests","OK Tests","NG Tests","NG %"]):
+        for j,label in enumerate(["Total Counted","OK Counted","NG Counted","NG %"]):
             cls=["","el-ok","el-ng","el-ng"][j]
             rows.append("<tr>"+"".join(f'<td>{label}</td><td class="qty {cls}">{vals[j]}</td>' for vals in shift_values)+"</tr>")
         if stage=="Final EL":
@@ -541,7 +548,7 @@ def dashboard():
                 areas[i].plotly_chart(fig,use_container_width=True,config={"displayModeBar":False},key=f"power_hist_{i}")
     with st.expander("Shift summary",expanded=False):
         st.dataframe(pd.DataFrame(summary,columns=["Parameter","A","B","C","Total"]),hide_index=True,use_container_width=True)
-    with st.expander("Pre-EL A Shift | All Inspection Attempts & Full MES Data",expanded=False):
+    with st.expander("Pre-EL A Shift | Unique Module/Status Records & Full MES Data",expanded=False):
         pre_a=data["Pre-EL"].loc[
             data["Pre-EL"].get("shift",pd.Series(index=data["Pre-EL"].index,dtype="object")).eq("A")
         ].copy() if not data["Pre-EL"].empty else pd.DataFrame()
@@ -553,16 +560,16 @@ def dashboard():
         )
 
         if pre_a.empty:
-            st.info("No A-shift Pre-EL inspection attempts are available for this production day.")
+            st.info("No A-shift Pre-EL module/status records are available for this production day.")
         else:
             metric1,metric2=st.columns(2)
-            metric1.metric("A-shift inspection attempts",f"{len(pre_a):,}")
+            metric1.metric("A-shift counted module/status records",f"{len(pre_a):,}")
             metric2.metric("Unique module serials",f"{pre_a['LOT_NUMBER'].nunique():,}")
 
-            detail_state_key=f"pre_el_a_full_detail_{day:%Y%m%d}"
+            detail_state_key=f"pre_el_a_unique_status_detail_v2_{day:%Y%m%d}"
             if st.button(
                 "Load all A-shift records with full data",
-                key=f"load_pre_el_a_full_{day:%Y%m%d}"
+                key=f"load_pre_el_a_unique_status_v2_{day:%Y%m%d}"
             ):
                 try:
                     with closing(connection()) as c:
@@ -666,8 +673,8 @@ def dashboard():
             detail=st.session_state.get(detail_state_key)
             if detail is not None:
                 st.success(
-                    f"Loaded {len(detail):,} inspection attempts "
-                    f"covering {detail['PRE_EL_TRANSACTION_KEY'].nunique():,} transaction IDs."
+                    f"Loaded {len(detail):,} unique module/status records "
+                    f"using {detail['PRE_EL_TRANSACTION_KEY'].nunique():,} representative transaction IDs."
                 )
                 st.dataframe(
                     detail,
@@ -676,11 +683,11 @@ def dashboard():
                     height=520
                 )
                 st.download_button(
-                    "Download all A-shift Pre-EL data (CSV)",
+                    "Download A-shift unique module/status data (CSV)",
                     detail.to_csv(index=False).encode("utf-8-sig"),
-                    f"Pre_EL_A_Shift_{day:%Y%m%d}_Full_Data.csv",
+                    f"Pre_EL_A_Shift_{day:%Y%m%d}_Unique_Module_Status.csv",
                     "text/csv",
-                    key=f"download_pre_el_a_full_{day:%Y%m%d}"
+                    key=f"download_pre_el_a_unique_status_v2_{day:%Y%m%d}"
                 )
 
     with st.expander("Module data | selected production day",expanded=False):
