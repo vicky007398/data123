@@ -106,7 +106,7 @@ st.markdown("""<style>
 .power-total{font-weight:700}
 [data-testid=stMarkdownContainer] .hour-table .shift-total{font-weight:800;border-left:2px solid #8395ab;border-right:2px solid #8395ab;background:#dbe6f3}
 </style>""",unsafe_allow_html=True)
-# Data123 V4.20
+# Data123 V4.21
 defaults = {}
 try:
     defaults = json.loads(Path(__file__).with_name("connection.local.json").read_text(encoding="utf-8"))
@@ -377,7 +377,7 @@ def dashboard():
     except Exception:
         pre_defect_error=True
     fqc=data["FQC"]
-    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.20</span></div>',unsafe_allow_html=True)
+    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.21</span></div>',unsafe_allow_html=True)
     rej={}
     now=datetime.now()
     pre_panel, final_panel = st.columns(2, gap="small")
@@ -432,7 +432,28 @@ def dashboard():
         rows.append("<tr class='defect-heading'>"+("<th>Top 5 Defects</th><th>Qty</th>"*3)+"</tr>")
         for j in range(5):
             rows.append("<tr>"+"".join(f'<td>{items[j][0]}</td><td class="qty">{items[j][1]}</td>' for items in shift_defects)+"</tr>")
-        panels[stage].markdown('<div class="el-title">'+escape(stage+(" | Tests incl. rework" if stage=="Pre-EL" else ""))+'</div><div class="shift-table-wrap"><table class="shift-table"><colgroup><col style="width:23%"><col style="width:10.33%"><col style="width:23%"><col style="width:10.33%"><col style="width:23%"><col style="width:10.33%"></colgroup><thead><tr>'+''.join(headers)+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div>',unsafe_allow_html=True)
+        # Normalize generated HTML before passing it to Streamlit Markdown.
+        # This prevents indented/multiline <th> fragments from being treated
+        # as Markdown code blocks and displayed literally.
+        header_html=" ".join(" ".join(str(h).split()) for h in headers)
+        row_html=" ".join(" ".join(str(r).split()) for r in rows)
+        panel_html=(
+            '<div class="el-title">'
+            +escape(stage+(" | Status events" if stage=="Pre-EL" else ""))
+            +'</div>'
+            +'<div class="shift-table-wrap">'
+            +'<table class="shift-table">'
+            +'<colgroup>'
+            +'<col style="width:23%"><col style="width:10.33%">'
+            +'<col style="width:23%"><col style="width:10.33%">'
+            +'<col style="width:23%"><col style="width:10.33%">'
+            +'</colgroup><thead><tr>'
+            +header_html
+            +'</tr></thead><tbody>'
+            +row_html
+            +'</tbody></table></div>'
+        )
+        panels[stage].markdown(panel_html,unsafe_allow_html=True)
     def compact(fig,height=165):
         fig.update_layout(height=height,margin=dict(l=36,r=12,t=34,b=27),font=dict(size=10),title_font_size=12,title_y=0.96,xaxis_title=None,yaxis_title=None)
         fig.update_xaxes(tickangle=0,nticks=8,automargin=True)
