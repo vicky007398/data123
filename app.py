@@ -106,7 +106,7 @@ st.markdown("""<style>
 .power-total{font-weight:700}
 [data-testid=stMarkdownContainer] .hour-table .shift-total{font-weight:800;border-left:2px solid #8395ab;border-right:2px solid #8395ab;background:#dbe6f3}
 </style>""",unsafe_allow_html=True)
-# Data123 V4.19
+# Data123 V4.20
 defaults = {}
 try:
     defaults = json.loads(Path(__file__).with_name("connection.local.json").read_text(encoding="utf-8"))
@@ -325,54 +325,31 @@ def dashboard():
         pre=pre.drop_duplicates()
         if pre["TRANSACTION_KEY"].duplicated().any():
             raise ValueError("Conflicting records for the same transaction key")
+
+        # Pre-EL counting rule:
+        # - Same LOT_NUMBER + same status repeated consecutively = ONE event.
+        # - A status change for the same LOT_NUMBER = a NEW event.
+        #   Example: NG -> NG -> OK -> OK -> NG = 3 counted events
+        #   (NG, OK, NG).
+        # This keeps repeat tests from inflating Total while still counting
+        # a module again when it genuinely changes status.
+        pre=pre.sort_values(["LOT_NUMBER","_time","TRANSACTION_KEY"]).copy()
+        prev_status=pre.groupby("LOT_NUMBER")["PRE_EL_LEVEL"].shift(1)
+        pre=pre[
+            prev_status.isna() |
+            pre["PRE_EL_LEVEL"].ne(prev_status)
+        ].copy()
+
         pre["hour"]=((pre["_time"]-start).dt.total_seconds()//3600).astype(int)
         pre["shift"]=pre["hour"].map(lambda h:"ABC"[h//8])
+        # Historical inspection attempts and current module defect descriptions
+        # are separate sources.
+        data["Pre-EL"]=pre
         # Historical inspection attempts and current module defect descriptions are separate sources.
         data["Pre-EL"]=pre
     except Exception as e:
         pre_error=str(e).replace(password,"[redacted]")
         data["Pre-EL"]=pd.DataFrame()
-    # Classify current-day Pre-EL inspections as first test or rework.
-    # Rework = any TAKE_PHOTO attempt after the barcode's first attempt in this
-    # production day, regardless of whether the repeat result is OK or NG.
-    pre_test_counts={}
-    pre_test_error=False
-    try:
-        if "PRE_EL_LEVEL" in data["Pre-EL"].columns:
-            tx=ident(schema)+".[WIP_TRANSACTION]"
-            valid_pre=("STEP_NAME='Pre_EL' AND ACTIVITY='TAKE_PHOTO' "
-                       "AND UPPER(LTRIM(RTRIM(CUR_LEVEL))) IN ('OK','NG') "
-                       "AND (UNDO_FLAG IS NULL OR UNDO_FLAG=0) "
-                       "AND NULLIF(LTRIM(RTRIM(TRANSACTION_KEY)), '') IS NOT NULL "
-                       "AND NULLIF(LTRIM(RTRIM(LOT_NUMBER)), '') IS NOT NULL")
-            q_rw=("SELECT DISTINCT LOT_NUMBER, TRANSACTION_KEY, EDIT_TIME, "
-                  "UPPER(LTRIM(RTRIM(CUR_LEVEL))) FROM "+tx+
-                  " WHERE "+valid_pre+" AND EDIT_TIME>=? AND EDIT_TIME<?")
-            with closing(connection()) as c:
-                rw_rows=c.cursor().execute(q_rw,start,end).fetchall()
-            rw=pd.DataFrame(rw_rows,columns=["LOT_NUMBER","TRANSACTION_KEY","_time","CUR_LEVEL"])
-            rw["_time"]=pd.to_datetime(rw["_time"],errors="coerce")
-            rw=rw.dropna(subset=["_time"]).drop_duplicates()
-            if getattr(rw["_time"].dt,"tz",None) is not None:
-                rw["_time"]=rw["_time"].dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
-            rw=rw[(rw["_time"]>=start)&(rw["_time"]<end)]
-            if rw["TRANSACTION_KEY"].duplicated().any():
-                raise ValueError("Conflicting Pre-EL transaction keys")
-            rw=rw.sort_values(["LOT_NUMBER","_time","TRANSACTION_KEY"])
-            rw["attempt"]=rw.groupby("LOT_NUMBER").cumcount()+1
-            current=data["Pre-EL"][["TRANSACTION_KEY","shift"]].copy()
-            matched=current.merge(rw[["TRANSACTION_KEY","attempt"]],on="TRANSACTION_KEY",how="left",validate="one_to_one")
-            if matched["attempt"].isna().any():
-                raise ValueError("Pre-EL attempt classification incomplete")
-            for shift,g in matched.groupby("shift"):
-                pre_test_counts[shift]=[
-                    int(g["attempt"].eq(1).sum()),
-                    int(g["attempt"].gt(1).sum())
-                ]
-        else:
-            pre_test_error=True
-    except Exception:
-        pre_test_error=True
     # Historical defect events: count each transaction once per defect type and shift.
     pre_defect_counts={}
     pre_defect_error=False
@@ -400,7 +377,7 @@ def dashboard():
     except Exception:
         pre_defect_error=True
     fqc=data["FQC"]
-    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.19</span></div>',unsafe_allow_html=True)
+    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.20</span></div>',unsafe_allow_html=True)
     rej={}
     now=datetime.now()
     pre_panel, final_panel = st.columns(2, gap="small")
@@ -447,23 +424,9 @@ def dashboard():
             shift_defects.append([(escape(name.title()),f"{qty:,}" if isinstance(qty,int) else str(qty)) for name,qty in ranked]+([("","")] if stage=="Pre-EL" and not future else [("—","—")])*(5-len(ranked)))
             headers.append(f'<th colspan="2" class="shift-{shift.lower()}">{shift} SHIFT · {timing}</th>')
         rows=[]
-        for j,label in enumerate(["Total Tests","OK Tests","NG Tests","NG %"]):
+        for j,label in enumerate(["Total Events","OK Events","NG Events","NG %"]):
             cls=["","el-ok","el-ng","el-ng"][j]
             rows.append("<tr>"+"".join(f'<td>{label}</td><td class="qty {cls}">{vals[j]}</td>' for vals in shift_values)+"</tr>")
-        if stage=="Pre-EL":
-            first_vals=[]
-            rework_vals=[]
-            for i,shift in enumerate("ABC"):
-                first_count,rework_count=pre_test_counts.get(shift,[0,0])
-                pending=now<start+timedelta(hours=i*8)
-                first_value="—" if pre_test_error or pending else f"{first_count:,}"
-                rework_value="—" if pre_test_error or pending else f"{rework_count:,}"
-                first_vals.append(f'<td>First Tests</td><td class="qty">{first_value}</td>')
-                rework_vals.append(f'<td>Rework Tests</td><td class="qty el-ng">{rework_value}</td>')
-            rows.append("<tr>"+"".join(first_vals)+"</tr>")
-            rows.append("<tr>"+"".join(rework_vals)+"</tr>")
-            if pre_test_error:
-                panels[stage].caption("First-test/rework classification unavailable; total, OK and NG remain unchanged.")
         if stage=="Final EL":
             rows.append("<tr>"+('<td>&nbsp;</td><td class="qty">&nbsp;</td>'*3)+"</tr>")
         rows.append("<tr class='defect-heading'>"+("<th>Top 5 Defects</th><th>Qty</th>"*3)+"</tr>")
