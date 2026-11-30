@@ -106,7 +106,7 @@ st.markdown("""<style>
 .power-total{font-weight:700}
 [data-testid=stMarkdownContainer] .hour-table .shift-total{font-weight:800;border-left:2px solid #8395ab;border-right:2px solid #8395ab;background:#dbe6f3}
 </style>""",unsafe_allow_html=True)
-# Data123 V4.22
+# Data123 V4.23
 defaults = {}
 try:
     defaults = json.loads(Path(__file__).with_name("connection.local.json").read_text(encoding="utf-8"))
@@ -389,7 +389,7 @@ def dashboard():
     except Exception:
         pre_defect_error=True
     fqc=data["FQC"]
-    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.22</span></div>',unsafe_allow_html=True)
+    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.23</span></div>',unsafe_allow_html=True)
     rej={}
     now=datetime.now()
     pre_panel, final_panel = st.columns(2, gap="small")
@@ -541,6 +541,149 @@ def dashboard():
                 areas[i].plotly_chart(fig,use_container_width=True,config={"displayModeBar":False},key=f"power_hist_{i}")
     with st.expander("Shift summary",expanded=False):
         st.dataframe(pd.DataFrame(summary,columns=["Parameter","A","B","C","Total"]),hide_index=True,use_container_width=True)
+    with st.expander("Pre-EL A Shift | All Inspection Attempts & Full MES Data",expanded=False):
+        pre_a=data["Pre-EL"].loc[
+            data["Pre-EL"].get("shift",pd.Series(index=data["Pre-EL"].index,dtype="object")).eq("A")
+        ].copy() if not data["Pre-EL"].empty else pd.DataFrame()
+
+        st.caption(
+            "One row per unique Pre-EL TRANSACTION_KEY. Repeat inspections of the same "
+            "LOT_NUMBER are retained. Full WIP_TRANSACTION columns and the latest matching "
+            "MES module record are included."
+        )
+
+        if pre_a.empty:
+            st.info("No A-shift Pre-EL inspection attempts are available for this production day.")
+        else:
+            metric1,metric2=st.columns(2)
+            metric1.metric("A-shift inspection attempts",f"{len(pre_a):,}")
+            metric2.metric("Unique module serials",f"{pre_a['LOT_NUMBER'].nunique():,}")
+
+            detail_state_key=f"pre_el_a_full_detail_{day:%Y%m%d}"
+            if st.button(
+                "Load all A-shift records with full data",
+                key=f"load_pre_el_a_full_{day:%Y%m%d}"
+            ):
+                try:
+                    with closing(connection()) as c:
+                        wt_cols=[
+                            row[0] for row in c.cursor().execute(
+                                "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+                                "WHERE TABLE_SCHEMA=? AND TABLE_NAME='WIP_TRANSACTION' "
+                                "ORDER BY ORDINAL_POSITION",
+                                schema
+                            ).fetchall()
+                        ]
+                        mes_cols=[
+                            row[0] for row in c.cursor().execute(
+                                "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+                                "WHERE TABLE_SCHEMA=? AND TABLE_NAME=? "
+                                "ORDER BY ORDINAL_POSITION",
+                                schema,table
+                            ).fetchall()
+                        ]
+
+                    if not wt_cols or not mes_cols:
+                        raise ValueError("Could not read WIP_TRANSACTION or MES table column definitions.")
+                    if "TRANSACTION_KEY" not in wt_cols or "LOT_NUMBER" not in wt_cols:
+                        raise ValueError("WIP_TRANSACTION is missing TRANSACTION_KEY or LOT_NUMBER.")
+                    if "LOT_NUMBER" not in mes_cols:
+                        raise ValueError("MES table is missing LOT_NUMBER.")
+
+                    order_col=(
+                        "PRE_EL_TIME" if "PRE_EL_TIME" in mes_cols
+                        else "IV_TIME" if "IV_TIME" in mes_cols
+                        else "LAM_DATE_IN" if "LAM_DATE_IN" in mes_cols
+                        else "LOT_NUMBER"
+                    )
+                    wt_select=",".join(
+                        "T."+ident(col)+" AS "+ident("WT_"+col)
+                        for col in wt_cols
+                    )
+                    mes_select=",".join(
+                        "M."+ident(col)+" AS "+ident("MES_"+col)
+                        for col in mes_cols
+                    )
+                    keys=pre_a["TRANSACTION_KEY"].astype(str).drop_duplicates().tolist()
+                    detail_parts=[]
+
+                    # Keep each SQL request below SQL Server's 2,100-parameter limit.
+                    for offset in range(0,len(keys),1800):
+                        batch=keys[offset:offset+1800]
+                        marks=",".join("?" for _ in batch)
+                        q_detail=(
+                            "WITH selected AS ("
+                            "SELECT T.*, ROW_NUMBER() OVER ("
+                            "PARTITION BY T."+ident("TRANSACTION_KEY")+
+                            " ORDER BY T."+ident("EDIT_TIME")+" DESC) AS [__rn] "
+                            "FROM "+ident(schema)+".[WIP_TRANSACTION] T "
+                            "WHERE T."+ident("TRANSACTION_KEY")+" IN ("+marks+")"
+                            ") "
+                            "SELECT "+wt_select+","+mes_select+" "
+                            "FROM selected T "
+                            "OUTER APPLY ("
+                            "SELECT TOP (1) C.* FROM "+ident(schema)+"."+ident(table)+" C "
+                            "WHERE C."+ident("LOT_NUMBER")+"=T."+ident("LOT_NUMBER")+" "
+                            "ORDER BY C."+ident(order_col)+" DESC"
+                            ") M "
+                            "WHERE T.[__rn]=1"
+                        )
+                        with closing(connection()) as c:
+                            batch_rows=c.cursor().execute(q_detail,batch).fetchall()
+                        detail_parts.extend(batch_rows)
+
+                    detail_cols=(
+                        ["WT_"+col for col in wt_cols]
+                        +["MES_"+col for col in mes_cols]
+                    )
+                    detail=pd.DataFrame(detail_parts,columns=detail_cols)
+
+                    meta=pre_a[
+                        ["TRANSACTION_KEY","_time","PRE_EL_LEVEL","hour","shift"]
+                    ].copy().rename(columns={
+                        "TRANSACTION_KEY":"PRE_EL_TRANSACTION_KEY",
+                        "_time":"PRE_EL_EVENT_TIME",
+                        "PRE_EL_LEVEL":"PRE_EL_EVENT_STATUS",
+                        "hour":"PRE_EL_HOUR_INDEX",
+                        "shift":"PRE_EL_SHIFT"
+                    })
+                    detail=detail.merge(
+                        meta,
+                        left_on="WT_TRANSACTION_KEY",
+                        right_on="PRE_EL_TRANSACTION_KEY",
+                        how="right",
+                        validate="one_to_one"
+                    )
+                    st.session_state[detail_state_key]=detail
+                    st.session_state[detail_state_key+"_error"]=None
+                except Exception as e:
+                    st.session_state[detail_state_key+"_error"]=(
+                        type(e).__name__+" | "+str(e).replace(password,"[redacted]")
+                    )
+
+            if st.session_state.get(detail_state_key+"_error"):
+                st.error("Unable to load A-shift detail: "+st.session_state[detail_state_key+"_error"])
+
+            detail=st.session_state.get(detail_state_key)
+            if detail is not None:
+                st.success(
+                    f"Loaded {len(detail):,} inspection attempts "
+                    f"covering {detail['PRE_EL_TRANSACTION_KEY'].nunique():,} transaction IDs."
+                )
+                st.dataframe(
+                    detail,
+                    hide_index=True,
+                    use_container_width=True,
+                    height=520
+                )
+                st.download_button(
+                    "Download all A-shift Pre-EL data (CSV)",
+                    detail.to_csv(index=False).encode("utf-8-sig"),
+                    f"Pre_EL_A_Shift_{day:%Y%m%d}_Full_Data.csv",
+                    "text/csv",
+                    key=f"download_pre_el_a_full_{day:%Y%m%d}"
+                )
+
     with st.expander("Module data | selected production day",expanded=False):
         serial=st.text_input("Filter module serial number")
         view=df[df["LOT_NUMBER"].astype(str).str.contains(serial,regex=False)] if serial else df
