@@ -443,7 +443,12 @@ def dashboard():
             shift_defects.append([(escape(name.title()),f"{qty:,}" if isinstance(qty,int) else str(qty)) for name,qty in ranked]+([("","")] if stage=="Pre-EL" and not future else [("—","—")])*(5-len(ranked)))
             headers.append(f'<th colspan="2" class="shift-{shift.lower()}">{shift} SHIFT · {timing}</th>')
         rows=[]
-        for j,label in enumerate(["Total Counted","OK Counted","NG Counted","NG %"]):
+        metric_labels=(
+            ["Total Counted","OK Counted","NG Counted","NG %"]
+            if stage=="Pre-EL"
+            else ["Total Tests","OK Tests","NG Tests","NG %"]
+        )
+        for j,label in enumerate(metric_labels):
             cls=["","el-ok","el-ng","el-ng"][j]
             rows.append("<tr>"+"".join(f'<td>{label}</td><td class="qty {cls}">{vals[j]}</td>' for vals in shift_values)+"</tr>")
         if stage=="Final EL":
@@ -554,9 +559,11 @@ def dashboard():
         ].copy() if not data["Pre-EL"].empty else pd.DataFrame()
 
         st.caption(
-            "One row per unique Pre-EL TRANSACTION_KEY. Repeat inspections of the same "
-            "LOT_NUMBER are retained. Full WIP_TRANSACTION columns and the latest matching "
-            "MES module record are included."
+            "L1_Pre_EL1 and L1_Pre_EL2 are treated as one process. One row per module ID + "
+            "status (one OK and/or one NG per module for the production day); repeated "
+            "same-status inspections across either station are not counted again. The "
+            "earliest matching transaction is shown with all WIP_TRANSACTION columns and "
+            "the latest matching MES module record."
         )
 
         if pre_a.empty:
