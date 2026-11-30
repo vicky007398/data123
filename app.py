@@ -106,7 +106,7 @@ st.markdown("""<style>
 .power-total{font-weight:700}
 [data-testid=stMarkdownContainer] .hour-table .shift-total{font-weight:800;border-left:2px solid #8395ab;border-right:2px solid #8395ab;background:#dbe6f3}
 </style>""",unsafe_allow_html=True)
-# Data123 V4.18
+# Data123 V4.19
 defaults = {}
 try:
     defaults = json.loads(Path(__file__).with_name("connection.local.json").read_text(encoding="utf-8"))
@@ -332,44 +332,44 @@ def dashboard():
     except Exception as e:
         pre_error=str(e).replace(password,"[redacted]")
         data["Pre-EL"]=pd.DataFrame()
-    # Rework demand proxy: ordinal NG inspection per barcode across available history.
-    # Include earlier shifts/days so a repeated NG does not reset at shift boundaries.
-    rework_counts={}
-    rework_error=False
+    # Classify each current-day Pre-EL inspection as first test or rework.
+    # Rework means any inspection after the barcode's first TAKE_PHOTO attempt,
+    # regardless of whether the later result is OK or NG. No 2nd/3rd/multi split.
+    pre_test_counts={}
+    pre_test_error=False
     try:
         if "PRE_EL_LEVEL" in data["Pre-EL"].columns:
-            tx=ident(schema)+".[WIP_TRANSACTION]"
-            valid_ng=("STEP_NAME='Pre_EL' AND ACTIVITY='TAKE_PHOTO' "
-                      "AND UPPER(LTRIM(RTRIM(CUR_LEVEL)))='NG' "
-                      "AND (UNDO_FLAG IS NULL OR UNDO_FLAG=0) "
-                      "AND NULLIF(LTRIM(RTRIM(TRANSACTION_KEY)), '') IS NOT NULL "
-                      "AND NULLIF(LTRIM(RTRIM(LOT_NUMBER)), '') IS NOT NULL")
-            q_rw=("SELECT DISTINCT LOT_NUMBER, TRANSACTION_KEY, EDIT_TIME FROM "+tx+
-                  " WHERE "+valid_ng+" AND EDIT_TIME<? AND LOT_NUMBER IN "
-                  "(SELECT LOT_NUMBER FROM "+tx+" WHERE "+valid_ng+" AND EDIT_TIME>=? AND EDIT_TIME<?)")
+            tx=ident(schema)+" .[WIP_TRANSACTION]"
+            valid_pre=("STEP_NAME='Pre_EL' AND ACTIVITY='TAKE_PHOTO' "
+                       "AND UPPER(LTRIM(RTRIM(CUR_LEVEL))) IN ('OK','NG') "
+                       "AND (UNDO_FLAG IS NULL OR UNDO_FLAG=0) "
+                       "AND NULLIF(LTRIM(RTRIM(TRANSACTION_KEY)), '') IS NOT NULL "
+                       "AND NULLIF(LTRIM(RTRIM(LOT_NUMBER)), '') IS NOT NULL")
+            q_rw=("SELECT DISTINCT LOT_NUMBER, TRANSACTION_KEY, EDIT_TIME, "
+                  "UPPER(LTRIM(RTRIM(CUR_LEVEL))) FROM "+tx+
+                  " WHERE "+valid_pre+" AND EDIT_TIME<? AND LOT_NUMBER IN "
+                  "(SELECT LOT_NUMBER FROM "+tx+" WHERE "+valid_pre+" AND EDIT_TIME>=? AND EDIT_TIME<?)")
             with closing(connection()) as c:
                 rw_rows=c.cursor().execute(q_rw,end,start,end).fetchall()
-            rw=pd.DataFrame(rw_rows,columns=["LOT_NUMBER","TRANSACTION_KEY","_time"])
+            rw=pd.DataFrame(rw_rows,columns=["LOT_NUMBER","TRANSACTION_KEY","_time","CUR_LEVEL"])
             rw["_time"]=pd.to_datetime(rw["_time"],errors="coerce")
             rw=rw.dropna(subset=["_time"]).drop_duplicates()
             if getattr(rw["_time"].dt,"tz",None) is not None:
                 rw["_time"]=rw["_time"].dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
             if rw["TRANSACTION_KEY"].duplicated().any():
-                raise ValueError("Conflicting rework transaction keys")
+                raise ValueError("Conflicting Pre-EL transaction keys")
             rw=rw.sort_values(["LOT_NUMBER","_time","TRANSACTION_KEY"])
             rw["attempt"]=rw.groupby("LOT_NUMBER").cumcount()+1
-            current=data["Pre-EL"]
-            current=current[current["PRE_EL_LEVEL"].eq("NG")]
-            matched=current[["TRANSACTION_KEY","shift"]].merge(rw[["TRANSACTION_KEY","attempt"]],on="TRANSACTION_KEY",how="left",validate="one_to_one")
+            current=data["Pre-EL"][["TRANSACTION_KEY","shift"]].copy()
+            matched=current.merge(rw[["TRANSACTION_KEY","attempt"]],on="TRANSACTION_KEY",how="left",validate="one_to_one")
             if matched["attempt"].isna().any():
-                raise ValueError("NG history incomplete")
+                raise ValueError("Pre-EL attempt history incomplete")
             for shift,g in matched.groupby("shift"):
-                rework_counts[shift]=[int(g["attempt"].eq(1).sum()),int(g["attempt"].eq(2).sum()),int(g["attempt"].ge(3).sum())]
+                pre_test_counts[shift]=[int(g["attempt"].eq(1).sum()),int(g["attempt"].gt(1).sum())]
         else:
-            rework_error=True
+            pre_test_error=True
     except Exception:
-        rework_error=True
-
+        pre_test_error=True
     # Historical defect events: count each transaction once per defect type and shift.
     pre_defect_counts={}
     pre_defect_error=False
@@ -397,7 +397,7 @@ def dashboard():
     except Exception:
         pre_defect_error=True
     fqc=data["FQC"]
-    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.18</span></div>',unsafe_allow_html=True)
+    st.markdown(f'<div class="live-head"><strong>Live Dashboard</strong><span>{day:%d %b %Y} · MES connected · Updated {datetime.now():%H:%M:%S} · V4.19</span></div>',unsafe_allow_html=True)
     rej={}
     now=datetime.now()
     pre_panel, final_panel = st.columns(2, gap="small")
@@ -448,21 +448,25 @@ def dashboard():
             cls=["","el-ok","el-ng","el-ng"][j]
             rows.append("<tr>"+"".join(f'<td>{label}</td><td class="qty {cls}">{vals[j]}</td>' for vals in shift_values)+"</tr>")
         if stage=="Pre-EL":
-            vals=[]
+            first_vals=[]
+            rework_vals=[]
             for i,shift in enumerate("ABC"):
-                qty=sum(rework_counts.get(shift,[0,0,0])[1:])
-                tested_count=int((d["shift"].eq(shift)&valid).sum())
-                value="—" if rework_error or now<start+timedelta(hours=i*8) or not tested_count else f"{100*qty/tested_count:.2f}%"
-                vals.append(f'<td>Multi %</td><td class="qty el-ng">{value}</td>')
-            rows.append("<tr>"+"".join(vals)+"</tr>")
-            if rework_error:
-                panels[stage].caption("Rework history unavailable; NG totals remain unchanged.")
+                first_count,rework_count=pre_test_counts.get(shift,[0,0])
+                pending=now<start+timedelta(hours=i*8)
+                first_value="—" if pre_test_error or pending else f"{first_count:,}"
+                rework_value="—" if pre_test_error or pending else f"{rework_count:,}"
+                first_vals.append(f'<td>First Tests</td><td class="qty">{first_value}</td>')
+                rework_vals.append(f'<td>Rework Tests</td><td class="qty el-ng">{rework_value}</td>')
+            rows.append("<tr>"+"".join(first_vals)+"</tr>")
+            rows.append("<tr>"+"".join(rework_vals)+"</tr>")
+            if pre_test_error:
+                panels[stage].caption("First-test/rework classification unavailable; total, OK and NG remain unchanged.")
         if stage=="Final EL":
             rows.append("<tr>"+('<td>&nbsp;</td><td class="qty">&nbsp;</td>'*3)+"</tr>")
         rows.append("<tr class='defect-heading'>"+("<th>Top 5 Defects</th><th>Qty</th>"*3)+"</tr>")
         for j in range(5):
             rows.append("<tr>"+"".join(f'<td>{items[j][0]}</td><td class="qty">{items[j][1]}</td>' for items in shift_defects)+"</tr>")
-        panels[stage].markdown('<div class="el-title">'+escape(stage+(" | Test attempts incl. rework" if stage=="Pre-EL" else ""))+'</div><div class="shift-table-wrap"><table class="shift-table"><colgroup><col style="width:23%"><col style="width:10.33%"><col style="width:23%"><col style="width:10.33%"><col style="width:23%"><col style="width:10.33%"></colgroup><thead><tr>'+''.join(headers)+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div>',unsafe_allow_html=True)
+        panels[stage].markdown('<div class="el-title">'+escape(stage+(" | Tests incl. rework" if stage=="Pre-EL" else ""))+'</div><div class="shift-table-wrap"><table class="shift-table"><colgroup><col style="width:23%"><col style="width:10.33%"><col style="width:23%"><col style="width:10.33%"><col style="width:23%"><col style="width:10.33%"></colgroup><thead><tr>'+''.join(headers)+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div>',unsafe_allow_html=True)
     def compact(fig,height=165):
         fig.update_layout(height=height,margin=dict(l=36,r=12,t=34,b=27),font=dict(size=10),title_font_size=12,title_y=0.96,xaxis_title=None,yaxis_title=None)
         fig.update_xaxes(tickangle=0,nticks=8,automargin=True)
