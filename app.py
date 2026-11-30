@@ -444,13 +444,10 @@ def dashboard():
     if ud_error:
         st.warning("Today UD could not be calculated: "+ud_error)
     else:
-        st.markdown(
-            f'<div class="el-title">Today UD · 00:00 to {ud_end:%H:%M}</div>',
-            unsafe_allow_html=True
-        )
         ud_qty_col,ud_mw_col=st.columns(2,gap="small")
         ud_qty_col.metric("Today UD Qty",f"{ud_qty:,}")
         ud_mw_col.metric("Today UD MW",f"{ud_mw:.3f} MW")
+    ud_period_label=f"Today UD · 00:00 to {ud_end:%H:%M}"
     rej={}
     now=datetime.now()
     pre_panel, final_panel = st.columns(2, gap="small")
@@ -516,8 +513,9 @@ def dashboard():
         header_html=" ".join(" ".join(str(h).split()) for h in headers)
         row_html=" ".join(" ".join(str(r).split()) for r in rows)
         panel_html=(
-            '<div class="el-title">'
-            +escape(stage+(" | Inspection attempts" if stage=="Pre-EL" else ""))
+            '<div class="el-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px">'
+            +'<span>'+escape(stage+(" | Inspection attempts" if stage=="Pre-EL" else ""))+'</span>'
+            +(('<span style="font-size:11px;font-weight:500;white-space:nowrap">'+escape(ud_period_label)+'</span>') if stage=="Final EL" and not ud_error else "")
             +'</div>'
             +'<div class="shift-table-wrap">'
             +'<table class="shift-table">'
